@@ -10,7 +10,7 @@ services:
       - ./redis:/data
 
   web:
-    image: ghcr.io/painterpuppets/mastodon:sha-6a32b3e
+    image: ghcr.io/painterpuppets/mastodon:sha-9fdbf57
     restart: always
     env_file: .env.production
     command: bundle exec puma -C config/puma.rb
@@ -30,7 +30,7 @@ services:
       - ./public/system:/mastodon/public/system
 
   streaming:
-    image: ghcr.io/painterpuppets/mastodon-streaming:sha-6a32b3e
+    image: ghcr.io/painterpuppets/mastodon-streaming:sha-9fdbf57
     restart: always
     env_file: .env.production
     command: node ./streaming/index.js
@@ -47,7 +47,7 @@ services:
       - redis
 
   sidekiq:
-    image: ghcr.io/painterpuppets/mastodon:sha-6a32b3e
+    image: ghcr.io/painterpuppets/mastodon:sha-9fdbf57
     restart: always
     env_file: .env.production
     command: bundle exec sidekiq
