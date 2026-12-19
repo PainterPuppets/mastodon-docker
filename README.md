@@ -32,7 +32,10 @@ workflow 经 Cloudflare Access（服务令牌）SSH 到主机，执行 `deploy.s
 
 workflow 只换镜像 tag，不会同步仓库里的其他文件。改了 `docker-compose.yml`、`postgres/Dockerfile` 或脚本，合并后要到主机上手动更新对应文件，再 `docker compose up -d`。
 
-### 需要的 Secrets 和 Variables（环境 `production`）
+### 需要的 Secrets 和 Variables（仓库级）
+
+workflow 用了 `environment: production`，第一次运行时 GitHub 会自动建这个环境，用来记录部署历史。仓库管理员可以给它加审批或限定只能从 main 部署。
+
 
 | 名称 | 类型 | 内容 |
 |---|---|---|
