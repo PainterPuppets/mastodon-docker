@@ -1,4 +1,71 @@
 services:
+  db:
+    restart: always
+    build: ./postgres
+    image: mastodon-postgres:17
+    shm_size: 256mb
+    networks:
+      - internal_network
+      - external_network   # outbound only: pgBackRest -> R2
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'mastodon', '-d', 'mastodon']
+    environment:
+      POSTGRES_USER: mastodon
+      POSTGRES_DB: mastodon
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASS:?}
+      # WAL on the root disk (sda, ~1ms fdatasync); data on /srv (sdb, HDD, slow fsync)
+      POSTGRES_INITDB_WALDIR: /var/lib/postgresql/wal/pg_wal
+      # pgBackRest -> private R2 bucket trpgcloud-db-backup (bucket-scoped key, encrypted repo)
+      PGBACKREST_STANZA: mastodon
+      PGBACKREST_PG1_PATH: /var/lib/postgresql/data
+      PGBACKREST_PG1_USER: mastodon
+      PGBACKREST_REPO1_TYPE: s3
+      PGBACKREST_REPO1_S3_ENDPOINT: ${R2_ENDPOINT:?}
+      PGBACKREST_REPO1_S3_BUCKET: trpgcloud-db-backup
+      PGBACKREST_REPO1_S3_REGION: auto
+      PGBACKREST_REPO1_S3_URI_STYLE: path
+      PGBACKREST_REPO1_S3_KEY: ${BACKUP_R2_ACCESS_KEY_ID:?}
+      PGBACKREST_REPO1_S3_KEY_SECRET: ${BACKUP_R2_SECRET_ACCESS_KEY:?}
+      PGBACKREST_REPO1_PATH: /pgbackrest
+      PGBACKREST_REPO1_RETENTION_FULL_TYPE: count
+      PGBACKREST_REPO1_RETENTION_FULL: "4"
+      PGBACKREST_REPO1_CIPHER_TYPE: aes-256-cbc
+      PGBACKREST_REPO1_CIPHER_PASS: ${PGBACKREST_CIPHER_PASS:?}
+      PGBACKREST_REPO1_BUNDLE: "y"
+      PGBACKREST_REPO1_BLOCK: "y"
+      PGBACKREST_COMPRESS_TYPE: zst
+      PGBACKREST_PROCESS_MAX: "2"
+      PGBACKREST_START_FAST: "y"
+      PGBACKREST_DELTA: "y"
+      PGBACKREST_ARCHIVE_ASYNC: "y"
+      PGBACKREST_SPOOL_PATH: /var/spool/pgbackrest
+      PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX: 4GiB
+      PGBACKREST_LOG_LEVEL_FILE: "off"
+    # 4G VM shared with web/sidekiq/streaming/redis. PG_RESTORE_ARGS is only set while importing.
+    command: >-
+      postgres
+      -c shared_buffers=512MB
+      -c effective_cache_size=2GB
+      -c work_mem=8MB
+      -c maintenance_work_mem=256MB
+      -c max_connections=40
+      -c random_page_cost=2
+      -c checkpoint_timeout=15min
+      -c max_wal_size=2GB
+      -c min_wal_size=256MB
+      -c checkpoint_completion_target=0.9
+      -c wal_compression=zstd
+      -c archive_mode=on
+      -c "archive_command=pgbackrest archive-push %p"
+      -c archive_timeout=5min
+      ${PG_RESTORE_ARGS:-}
+    stop_grace_period: 60s
+    volumes:
+      - /srv/postgres:/var/lib/postgresql/data
+      - ${PG_WAL_HOST_DIR:?}:/var/lib/postgresql/wal
+      - /srv/dump:/dump:ro
+      - pgbackrest-spool:/var/spool/pgbackrest
+
   redis:
     restart: always
     image: redis:7-alpine
@@ -10,7 +77,7 @@ services:
       - ./redis:/data
 
   web:
-    image: ghcr.io/painterpuppets/mastodon:sha-38ff50b
+    image: ghcr.io/painterpuppets/mastodon:${MASTODON_TAG:?}
     restart: always
     env_file: .env.production
     command: bundle exec puma -C config/puma.rb
@@ -23,14 +90,14 @@ services:
     ports:
       - '127.0.0.1:3000:3000'
     depends_on:
-      # - db
+      - db
       - redis
       # - es
     volumes:
       - ./public/system:/mastodon/public/system
 
   streaming:
-    image: ghcr.io/painterpuppets/mastodon-streaming:sha-38ff50b
+    image: ghcr.io/painterpuppets/mastodon-streaming:${MASTODON_TAG:?}
     restart: always
     env_file: .env.production
     command: node ./streaming/index.js
@@ -43,16 +110,16 @@ services:
     ports:
       - '127.0.0.1:4000:4000'
     depends_on:
-      # - db
+      - db
       - redis
 
   sidekiq:
-    image: ghcr.io/painterpuppets/mastodon:sha-38ff50b
+    image: ghcr.io/painterpuppets/mastodon:${MASTODON_TAG:?}
     restart: always
     env_file: .env.production
     command: bundle exec sidekiq
     depends_on:
-      # - db
+      - db
       - redis
     networks:
       - external_network
@@ -61,6 +128,9 @@ services:
       - ./public/system:/mastodon/public/system
     healthcheck:
       test: ['CMD-SHELL', "ps aux | grep '[s]idekiq\ 8' || false"]
+
+volumes:
+  pgbackrest-spool:
 
 networks:
   external_network:

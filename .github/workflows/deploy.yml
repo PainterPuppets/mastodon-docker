@@ -1,0 +1,67 @@
+name: Deploy to production
+
+# Manually deploy an image tag of ghcr.io/painterpuppets/mastodon{,-streaming}
+# to the trpg.cloud host. The runner reaches the host's SSH through
+# Cloudflare Access with a service token; the SSH key it uses is pinned on
+# the host to deploy.sh, so it can do nothing but deploy a tag.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag, e.g. sha-38ff50b'
+        required: true
+        type: string
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 90
+    steps:
+      - name: Check tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "::error::invalid image tag"; exit 1; }
+          for img in mastodon mastodon-streaming; do
+            docker manifest inspect "ghcr.io/painterpuppets/$img:$TAG" >/dev/null \
+              || { echo "::error::ghcr.io/painterpuppets/$img:$TAG not found"; exit 1; }
+          done
+
+      - name: Install cloudflared
+        env:
+          CLOUDFLARED_VERSION: '2026.12.2'
+        run: |
+          curl -fsSL -o cloudflared.deb \
+            "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64.deb"
+          sudo dpkg -i cloudflared.deb
+          rm cloudflared.deb
+
+      - name: Deploy
+        env:
+          TAG: ${{ inputs.tag }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          install -m 600 /dev/null "$d/key"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$d/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$d/known_hosts"
+          ssh -F /dev/null -T \
+            -i "$d/key" -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="$d/known_hosts" -o StrictHostKeyChecking=yes \
+            -o ServerAliveInterval=30 \
+            -o ProxyCommand="cloudflared access ssh --hostname %h --service-token-id $CF_ACCESS_CLIENT_ID --service-token-secret $CF_ACCESS_CLIENT_SECRET" \
+            "$DEPLOY_USER@$DEPLOY_HOST" "$TAG"
