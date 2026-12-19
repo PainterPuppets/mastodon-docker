@@ -4,3 +4,7 @@ redis
 .env.*
 .env
 .DS_Store
+!.env.example
+*.log
+backup.status
+*.bak-*
